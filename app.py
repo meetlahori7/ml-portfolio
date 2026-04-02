@@ -5,6 +5,9 @@ import joblib
 import pandas as pd
 import io
 from datetime import datetime
+import torch
+import torch.nn as nn
+from torchvision import models, transforms
 
 # ─────────────────────────────────────────────
 # PAGE CONFIG
@@ -248,8 +251,13 @@ html, body, [class*="css"] {
     border: 1px solid var(--divider) !important;
     border-radius: 4px !important;
     color: var(--text-primary) !important;
-    padding: 0.75rem !important;
-    transition: var(--transition) !important;
+}
+
+/* Ensure selected text is visible in the selectbox and other inputs */
+.stSelectbox div[data-baseweb="select"] > div,
+.stSelectbox div[data-testid="stSelectbox"] *,
+.stSelectbox [data-baseweb="select"] * {
+    color: var(--text-primary) !important;
 }
 
 .stTextInput > div > div > input:focus,
@@ -305,6 +313,26 @@ div[data-testid="stAlert"] {
     border: 2px solid var(--primary);
     box-shadow: var(--shadow-2);
     margin: 1.5rem 0;
+}
+
+/* ── Specific Fix for Dropdown visibility ── */
+div[data-baseweb="popover"], div[data-baseweb="menu"], ul[role="listbox"] {
+    background-color: var(--bg-secondary) !important;
+    border: 1px solid var(--divider) !important;
+}
+
+div[data-baseweb="popover"] li, div[role="option"] {
+    color: var(--text-primary) !important;
+    background-color: var(--bg-secondary) !important;
+}
+
+div[data-baseweb="popover"] li:hover, div[role="option"]:hover {
+    background-color: var(--primary-dark) !important;
+    color: white !important;
+}
+
+div[data-baseweb="popover"] * {
+    color: var(--text-primary) !important;
 }
 
 .result-box.success { border-color: #4caf50; background: rgba(76, 175, 80, 0.02); }
@@ -480,13 +508,24 @@ function createCursorGlow() {
 @st.cache_resource
 def load_models():
     """Load all models: pest and loan predictor"""
-    # Load pest model
-    pest_model = joblib.load("models/pest_model.pkl")
+    # Load pest model state
+    pest_data = joblib.load("models/pest_model.pkl")
+    
+    # Reconstruct ResNet18 architecture for 12 classes
+    pest_model = models.resnet18(weights=None)
+    num_ftrs = pest_model.fc.in_features
+    pest_model.fc = nn.Linear(num_ftrs, 12)
+    
+    # Load state dict
+    if isinstance(pest_data, dict) and "model_state" in pest_data:
+        pest_model.load_state_dict(pest_data["model_state"])
+    
+    pest_model.eval()
     
     # Load loan model
     loan_model = joblib.load("models/loan_model.pkl")
     
-    return pest_model, loan_model
+    return {"model": pest_model, "class_names": pest_data.get("class_names", [])}, loan_model
 
 # ─────────────────────────────────────────────
 # SESSION STATE & UTILITIES
@@ -652,26 +691,24 @@ with tab2:
 
             with right:
                 with st.spinner("🔍 Analyzing image..."):
-                    # Optimized preprocessing for speed & weight
-                    img_resized = image.resize((224, 224))
-                    img_array = np.array(img_resized) / 255.0
+                    # Preprocessing for ResNet
+                    preprocess = transforms.Compose([
+                        transforms.Resize(256),
+                        transforms.CenterCrop(224),
+                        transforms.ToTensor(),
+                        transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+                    ])
+                    img_tensor = preprocess(image).unsqueeze(0)
                     
-                    # Assuming an sklearn-compatible inference if torch is removed
-                    if hasattr(actual_model, 'predict_proba'):
-                        probs_np = actual_model.predict_proba(img_array.reshape(1, -1))[0]
-                        pred_idx = np.argmax(probs_np)
-                        confidence = float(probs_np[pred_idx])
-                    else:
-                        # Fallback for dict-based models or custom objects
-                        if isinstance(pest_model, dict) and "model" not in pest_model:
-                           # It might be just a data dict, providing mock for safety if logic unspecified
-                           pred_idx = 0
-                           confidence = 0.93
-                           probs_np = np.array([0.93] + [0.07/11]*11) if class_names else np.zeros(1)
-                        else:
-                           pred_idx = 0
-                           confidence = 0.93
-                           probs_np = np.zeros(1)
+                    # Inference
+                    with torch.no_grad():
+                        outputs = actual_model(img_tensor)
+                        probs = torch.nn.functional.softmax(outputs[0], dim=0)
+                        confidence, pred_idx = torch.max(probs, 0)
+                        
+                        confidence = confidence.item()
+                        pred_idx = pred_idx.item()
+                        probs_np = probs.numpy()
 
                 show_confidence_warning(confidence, threshold=0.7)
                 
