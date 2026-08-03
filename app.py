@@ -11,7 +11,7 @@ from torchvision import models, transforms
 # PAGE CONFIG
 # ─────────────────────────────────────────────
 st.set_page_config(
-    page_title="Agricultural Pest Detection",
+    page_title="ML Projects Hub",
     page_icon="🤖",
     layout="centered",
     initial_sidebar_state="collapsed"
